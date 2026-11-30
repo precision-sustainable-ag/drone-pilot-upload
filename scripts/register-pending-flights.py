@@ -113,6 +113,10 @@ def queue_odm_submission(flight_dir, record):
         "flight_id": flight_id,
         "organization_id": organization_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
+        # The upload queue marker is written after the original images/metadata.
+        "upload_queued_at": datetime.fromtimestamp(
+            (flight_dir / PENDING_NAME).stat().st_mtime, timezone.utc
+        ).isoformat(),
     }
     destination = flight_dir / ODM_REQUEST_NAMES[0]
     temporary = None

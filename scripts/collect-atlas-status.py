@@ -126,7 +126,7 @@ def collect(path, dry_run, recovery_review=False):
     # Include step rows: MaxRSS is typically recorded on .batch, not the
     # top-level job. Keep the job row authoritative for state and timing.
     command = ['sacct', '-n', '-P', '-j', job_id,
-               '-o', 'JobIDRaw,State,ExitCode,Start,End,Partition,Elapsed,ReqMem,MaxRSS']
+               '-o', 'JobIDRaw,State,ExitCode,Start,End,Partition,Elapsed,ReqMem,MaxRSS,Submit,AllocCPUS']
     # Force sacct to emit UTC rather than local, timezone-less wall times.
     environment = dict(os.environ, TZ='UTC', SLURM_TIME_FORMAT='standard')
     result = subprocess.run(command, check=False, text=True, capture_output=True,
@@ -134,15 +134,15 @@ def collect(path, dry_run, recovery_review=False):
     if result.returncode:
         raise RuntimeError(f'sacct failed: {result.stderr.strip()}')
     records = [line.split('|') for line in result.stdout.splitlines() if line.strip()]
-    matching = [r for r in records if len(r) == 9 and r[0] == job_id]
+    matching = [r for r in records if len(r) == 11 and r[0] == job_id]
     if len(matching) != 1:
         raise RuntimeError(f'expected one Slurm accounting record, got {len(matching)}')
-    _, state, exit_code, start, end, partition, elapsed, req_mem, _ = matching[0]
+    _, state, exit_code, start, end, partition, elapsed, req_mem, _, submit, alloc_cpus = matching[0]
     # Preserve sampled step memory values verbatim, without inferring an
     # aggregate peak from potentially different processes or sampling windows.
     max_rss_by_step = {
         r[0]: r[8] for r in records
-        if len(r) == 9 and r[0].startswith(job_id + '.') and r[8]
+        if len(r) == 11 and r[0].startswith(job_id + '.') and r[8]
         and r[8] not in {'Unknown', 'None'}
     }
     started_at, ended_at = sacct_utc(start), sacct_utc(end)
@@ -158,6 +158,8 @@ def collect(path, dry_run, recovery_review=False):
     snapshot = {
         'flight_id': flight, 'organization_id': org, 'slurm_job_id': job_id,
         'state': state.split()[0].split('+')[0].upper(), 'exit_code': exit_code,
+        'submitted_at': sacct_utc(submit),
+        'allocated_cpus': int(alloc_cpus) if alloc_cpus.isdigit() else None,
         'started_at': started_at,
         'ended_at': ended_at,
         'partition': partition or receipt.get('partition'),

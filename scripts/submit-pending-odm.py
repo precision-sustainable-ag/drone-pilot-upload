@@ -325,6 +325,8 @@ def main():
                 receipt = dict(request)
                 receipt.update({
                     "image_inventory": inventory,
+                    "flight_metrics_version": 1,
+                    "metrics_cluster": args.sandbox,
                     "processing_provenance": provenance,
                     "slurm_job_id": job_id,
                     "partition": effective_partition,

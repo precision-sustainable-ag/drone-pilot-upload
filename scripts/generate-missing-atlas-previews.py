@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from flight_metrics import observe_stage
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DATA_ROOT = Path(os.environ.get(
@@ -46,6 +47,7 @@ def main():
                 and (preview_dir / name).stat().st_size > 0
                 for name in PREVIEWS
             ):
+                observe_stage(flight_dir, 'atlas', 'previews', 'verified existing')
                 skipped += 1
                 continue
 
@@ -61,6 +63,10 @@ def main():
                 print(f"Preview generation failed: {flight_dir.name}",
                       file=sys.stderr)
             else:
+                if not all((preview_dir / name).is_file() and
+                           (preview_dir / name).stat().st_size > 0 for name in PREVIEWS):
+                    raise ValueError('Preview generation did not produce all three PNGs')
+                observe_stage(flight_dir, 'atlas', 'previews', 'generated and verified')
                 generated += 1
 
         except (OSError, ValueError) as exc:
