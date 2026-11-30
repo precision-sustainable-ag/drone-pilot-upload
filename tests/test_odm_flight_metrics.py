@@ -79,6 +79,8 @@ class FlightMetricsTest(unittest.TestCase):
         self.complete()
         m.export(self.root, "ceres")
         yesterday = self.time - timedelta(days=1)
+        with self.active.open("ab") as handle:
+            handle.write(b'{"interrupted":')
         os.utime(self.active, (yesterday.timestamp(), yesterday.timestamp()))
         expired = self.log_dir / f"flight-metrics.{(self.time.date() - timedelta(days=30)).isoformat()}.jsonl"
         expired.write_text("")

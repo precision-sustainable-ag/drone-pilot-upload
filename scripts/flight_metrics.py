@@ -152,6 +152,8 @@ def make_record(folder, cluster, receipt, status, job):
         "max_rss_by_step": status.get("max_rss_by_step"),
         "git_commit": provenance.get("git_commit"),
         "working_tree": provenance.get("working_tree"),
+        "odm_image_version_hint": (provenance.get("odm_image") or {}).get("version_hint"),
+        "job_script_sha256": provenance.get("job_script_sha256"),
         "upload_finalized_at": None,
         "upload_queued_at": upload_queued,
         "upload_queued_source": "registration marker mtime" if upload_queued else None,
@@ -192,9 +194,11 @@ def repair_tail(path):
 
 def rotate(log_dir, today):
     active = log_dir / "flight-metrics.jsonl"
+    # Capture the original day before a crash-tail repair can change mtime.
+    date = (datetime.fromtimestamp(active.stat().st_mtime, timezone.utc).date()
+            if active.exists() else today)
     repair_tail(active)
     if active.exists() and active.stat().st_size:
-        date = datetime.fromtimestamp(active.stat().st_mtime, timezone.utc).date()
         if date < today:
             archive = log_dir / f"flight-metrics.{date.isoformat()}.jsonl"
             if archive.exists():
