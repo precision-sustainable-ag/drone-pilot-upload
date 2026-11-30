@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from flight_metrics import observe_stage
 
 ORTHO = "odm/code/odm_orthophoto/odm_orthophoto.tif"
 INDICES = ("odm/veg_indices/vari_image.tif", "odm/veg_indices/gli_image.tif")
@@ -66,7 +67,10 @@ def main():
                                 str(orthophoto), str(folder / "odm")], check=True)
                 if not all(nonempty(p) for p in index_files):
                     raise ValueError("Vegetation-index generation did not produce both TIFFs")
+            observe_stage(folder, 'ceres', 'indices',
+                          'verified existing' if any(existing) else 'generated and verified')
             if all(nonempty(folder / name) for name in PREVIEWS):
+                observe_stage(folder, 'ceres', 'previews', 'verified existing')
                 skipped += 1
                 print(f"CURRENT: {folder.name} indices and previews", flush=True)
                 continue
@@ -75,6 +79,7 @@ def main():
                             folder.name, "--data-root", str(args.data_root)], check=True)
             if not all(nonempty(folder / name) for name in PREVIEWS):
                 raise ValueError("Preview generation did not produce all three PNGs")
+            observe_stage(folder, 'ceres', 'previews', 'generated and verified')
             completed += 1
             print(f"READY: {folder.name} all required products and previews", flush=True)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:

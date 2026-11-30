@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import UUID
 
 from pymongo import MongoClient
+from flight_metrics import observe_stage
 
 SANDBOX_DATABASES = {
     'atlas': 'drone-pilot-atlas-sandbox',
@@ -218,6 +219,11 @@ def main():
                     print(f'PRESERVED: {flight}: MongoDB completion retained (not demoting)', flush=True)
                     continue
                 if is_current(existing, payload):
+                    if not args.dry_run and payload['status'] == 'processed':
+                        folder = root / org / 'flights' / flight
+                        if args.sandbox == 'atlas':
+                            observe_stage(folder, 'atlas', 'indices', 'verified after ODM job')
+                        observe_stage(folder, args.sandbox, 'mongodb', 'verified current')
                     current += 1
                     print(f'CURRENT: {flight}: MongoDB matches verified results', flush=True)
                     continue
@@ -231,6 +237,11 @@ def main():
                 )
                 if result.matched_count != 1:
                     raise RuntimeError('MongoDB update did not match flight')
+                if payload['status'] == 'processed':
+                    folder = root / org / 'flights' / flight
+                    if args.sandbox == 'atlas':
+                        observe_stage(folder, 'atlas', 'indices', 'verified after ODM job')
+                    observe_stage(folder, args.sandbox, 'mongodb', 'acknowledged update')
                 updates += 1
                 print(f'UPDATED: {flight}: MongoDB synchronized with verified results', flush=True)
             except Exception as exc:

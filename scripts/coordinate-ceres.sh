@@ -71,4 +71,6 @@ apptainer exec --bind "$dpu/scripts:/opt/dpu-scripts:ro" "$sif" \
     python /opt/dpu-scripts/sync-atlas-mongodb.py \
     --sandbox ceres --data-root "$data_root"
 
+echo "=== Ceres: publish flight performance metrics ==="
+python3 "$dpu/scripts/flight_metrics.py" --sandbox ceres --data-root "$data_root"
 echo "=== Ceres coordinator finished successfully ==="

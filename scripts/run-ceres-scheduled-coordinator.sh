@@ -49,6 +49,7 @@ fi
     printf 'Host: %s | Slurm job: %s\n' "$(hostname -s)" "${SLURM_JOB_ID:-manual}"
     status=0
     bash "$script_dir/coordinate-ceres.sh" || status=$?
+    printf 'Coordinator finished (UTC): %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'Coordinator exit status: %s\n' "$status"
     exit "$status"
 } >> "$log_file" 2>&1

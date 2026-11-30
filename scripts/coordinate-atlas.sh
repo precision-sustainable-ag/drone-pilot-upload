@@ -54,6 +54,12 @@ if ! python3 "$script_dir/generate-missing-atlas-previews.py"; then
     result=1
 fi
 
+echo "=== Publish flight performance metrics ==="
+if ! python3 "$script_dir/flight_metrics.py" --sandbox atlas --data-root "$data_root"; then
+    echo "Flight metrics publication encountered errors" >&2
+    result=1
+fi
+
 echo "=== Coordinator finished (exit status: $result) ==="
 
 exit "$result"
