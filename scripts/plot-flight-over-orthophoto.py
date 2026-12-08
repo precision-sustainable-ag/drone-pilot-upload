@@ -15,6 +15,8 @@ import rasterio
 from PIL import Image
 from pyproj import Transformer
 
+from spatial_analysis import principal_axis
+
 FLIGHT_COLOR = "#ff00cc"
 OVERLAY_COLOR = "white"
 OVERLAY_OUTLINE = "black"
@@ -131,42 +133,11 @@ def load_mapping(path):
 
 
 def compute_rotation_angle(x, y):
-    """
-    Use PCA to find the dominant direction of the flight.
-
-    Return the angle needed to rotate that dominant direction
-    to horizontal.
-    """
-
-    points = np.column_stack(
-        (
-            x - np.mean(x),
-            y - np.mean(y),
-        )
-    )
-
-    covariance = np.cov(
-        points,
-        rowvar=False,
-    )
-
-    eigenvalues, eigenvectors = np.linalg.eigh(
-        covariance
-    )
-
-    dominant = eigenvectors[
-        :,
-        np.argmax(eigenvalues)
-    ]
-
-    angle = math.degrees(
-        math.atan2(
-            dominant[1],
-            dominant[0],
-        )
-    )
-
-    return -angle
+    """Align the principal axis horizontally in the orthophoto's CRS."""
+    axis = principal_axis(x, y)["dominant_axis_degrees"]
+    # PCA supplies an undirected axis. Choose the rotation within +/-90
+    # degrees so projected grid north remains generally upward.
+    return 0.0 if axis is None else axis - 90.0
 
 
 def rotate_points(
@@ -329,24 +300,6 @@ def main():
             x,
             y,
         )
-
-        #
-        # PCA determines an axis but not its direction, so the
-        # result is ambiguous by 180 degrees. Prefer the equivalent
-        # orientation in which geographic north points upward.
-        #
-        theta = math.radians(angle)
-        north_dy = math.cos(theta)
-
-        if north_dy < 0:
-            angle += 180.0
-
-        #
-        # Normalize to the conventional -180..180 degree range.
-        #
-        angle = (
-            (angle + 180.0) % 360.0
-        ) - 180.0
 
     #
     # Build the display raster.
@@ -566,7 +519,7 @@ def main():
     #
     # North arrow.
     #
-    # Before rotation, geographic north points along +Y.
+    # Before rotation, projected grid north points along +Y.
     # Rotate that vector using the same display rotation.
     #
     theta = math.radians(angle)
