@@ -15,7 +15,7 @@ import rasterio
 from PIL import Image
 from pyproj import Transformer
 
-from spatial_analysis import principal_axis
+from spatial_analysis import horizontal_rotation_degrees
 
 FLIGHT_COLOR = "#ff00cc"
 OVERLAY_COLOR = "white"
@@ -130,14 +130,6 @@ def load_mapping(path):
         )
 
     return rows
-
-
-def compute_rotation_angle(x, y):
-    """Align the principal axis horizontally in the orthophoto's CRS."""
-    axis = principal_axis(x, y)["dominant_axis_degrees"]
-    # PCA supplies an undirected axis. Choose the rotation within +/-90
-    # degrees so projected grid north remains generally upward.
-    return 0.0 if axis is None else axis - 90.0
 
 
 def rotate_points(
@@ -296,7 +288,7 @@ def main():
     if args.no_rotate:
         angle = 0.0
     else:
-        angle = compute_rotation_angle(
+        angle = horizontal_rotation_degrees(
             x,
             y,
         )
