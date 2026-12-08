@@ -1,8 +1,9 @@
 # Flight spatial analysis (schema v1)
 
 App 1 derives orientation from existing WGS84 Point geometries in
-`flight_polygon.geometries`. This increment is opt-in, sandbox-only and does
-not run ODM, read raster pixels, alter imagery, or change the coordinator.
+`flight_polygon.geometries`. Sandbox registration automatically attempts enrichment; existing flights can
+be backfilled explicitly. Neither operation runs ODM, reads raster pixels,
+alters imagery, or changes the coordinator schedule.
 
 ## Contract
 
@@ -55,7 +56,7 @@ matching the explicit sandbox argument; collection must be flight-information.
 
 Run the unit tests from the repository:
 
-    python -m unittest discover -s tests -p test_spatial_analysis.py -v
+    python -m unittest discover -s tests -p 'test_spatial*.py' -v
 
 Preview exactly one existing flight:
 
@@ -69,9 +70,26 @@ identifiers, _id, unchanged source geometry and absence of spatial_analysis;
 it does not upsert. Repeating a successful backfill should report CURRENT.
 Differing or unknown metadata is refused, pending an explicit migration policy.
 
-Next increment: reuse the module in the automatic registration workflow without
-blocking uploads on optional metadata, test retry behavior, and refactor the
-presentation script to share the mathematics. App 2 API exposure and interactive
-view rotation/overlay are separate work. No database-wide migration or schema
-validator changes are required by this increment, but existing validation rules
-must permit the new subdocument.
+## Automatic registration and recovery
+
+The shared Atlas/Ceres registration script first completes its existing
+core upsert and identity validation. It discards any upload-supplied
+spatial_analysis on new records. Then it attempts a separate, guarded
+update using the registered document's geometry. Existing spatial metadata
+is preserved without rewriting, including on retries. A missing field can
+be enriched during a registration retry. Analysis/import errors, optional
+database write failures and unmatched guards are logged, but do not prevent
+the normal ODM queue receipt or completed registration marker. A flight
+whose enrichment failed can be backfilled explicitly; completed registration
+does not imply spatial metadata is present. No automatic bulk scan is added.
+
+The plotting script shares principal-axis mathematics and a display angle
+helper, using its existing projected raster CRS. Its angle is a Cartesian
+rotation in degrees, not the stored true-north bearing; grid convergence
+can produce a small difference. Isotropic footprints remain unrotated.
+
+App 2 API exposure and interactive view rotation/overlay remain separate
+work. No database-wide migration is required, but existing validation
+rules must permit the new subdocument. Tests cover both sandbox registration
+paths with mocked MongoDB and real temporary queue receipts; a live new
+upload is a separate end-to-end acceptance test.
