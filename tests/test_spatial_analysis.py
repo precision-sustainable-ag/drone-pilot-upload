@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from spatial_analysis import derive_spatial_analysis, principal_axis, GEOD
+from spatial_analysis import derive_spatial_analysis, principal_axis, GEOD, horizontal_rotation_degrees
 
 spec = importlib.util.spec_from_file_location(
     "backfill", Path(__file__).resolve().parents[1] / "scripts" / "backfill-spatial-analysis.py")
@@ -55,6 +55,13 @@ class SpatialAnalysisTest(unittest.TestCase):
         elongated = principal_axis([-2, -2, 2, 2], [-1, 1, -1, 1])
         self.assertAlmostEqual(elongated["dominant_axis_degrees"], 90)
         self.assertAlmostEqual(elongated["axis_strength"], 0.6)
+
+    def test_display_rotation_convention(self):
+        self.assertAlmostEqual(horizontal_rotation_degrees([-1, 1], [0, 0]), 0)
+        self.assertAlmostEqual(horizontal_rotation_degrees([0, 0], [-1, 1]), -90)
+        self.assertAlmostEqual(horizontal_rotation_degrees([-1, 1], [-1, 1]), -45)
+        self.assertAlmostEqual(horizontal_rotation_degrees([-1, 1], [1, -1]), 45)
+        self.assertEqual(horizontal_rotation_degrees([-1, -1, 1, 1], [-1, 1, -1, 1]), 0)
 
     def test_invalid_or_degenerate_geometry(self):
         for item in (None, geometry([(0, 0)]), geometry([(0, 0), (0, 0)]),
