@@ -86,6 +86,61 @@ def validate_existing(existing, expected):
             raise ValueError(f"Existing MongoDB record disagrees on {field}")
 
 
+def initial_registration_document(record):
+    """Core registration remains independent of optional derived metadata."""
+    document = dict(record)
+    # Derived metadata is server-owned, not accepted from the upload queue.
+    document.pop("spatial_analysis", None)
+    document["status"] = "registered"
+    document["stages"] = {
+        "odm": {"state": "pending"},
+        "ortho_intel": {"state": "pending"},
+    }
+    return document
+
+
+def enrich_spatial_analysis(collection, existing):
+    """Best-effort enrichment of a verified registered flight.
+
+    Preserve existing metadata (including unknown versions). A separate guarded
+    update ensures optional analysis or schema-validation errors cannot prevent
+    core registration or ODM queueing. Retries can fill an absent field.
+    """
+    flight_id = existing["flight_id"]
+    if "spatial_analysis" in existing:
+        print(f"SPATIAL PRESERVED: {flight_id}", flush=True)
+        return "preserved"
+    try:
+        # Import lazily so optional analysis dependencies cannot block registration.
+        from spatial_analysis import derive_spatial_analysis
+
+        geometry = existing.get("flight_polygon")
+        metadata = derive_spatial_analysis(geometry)
+        result = collection.update_one(
+            {
+                "_id": existing["_id"],
+                "organization_id": existing["organization_id"],
+                "flight_id": flight_id,
+                "flight_polygon": geometry,
+                "spatial_analysis": {"$exists": False},
+            },
+            {"$set": {"spatial_analysis": metadata}},
+            upsert=False,
+        )
+        if not result.acknowledged or result.matched_count != 1 or result.modified_count != 1:
+            print(f"SPATIAL NOT CONFIRMED: {flight_id}; guarded update not confirmed",
+                  file=sys.stderr, flush=True)
+            return "unconfirmed"
+        print(f"SPATIAL UPDATED: {flight_id}", flush=True)
+        return "updated"
+    except Exception as exc:
+        # Do not echo database connection details or raw coordinates into logs.
+        print(f"SPATIAL UNAVAILABLE: {flight_id}: {type(exc).__name__}; "
+              "registration continues; review or backfill separately",
+              file=sys.stderr, flush=True)
+        return "unavailable"
+
+
 def queue_odm_submission(flight_dir, record):
     """Durably request one ODM job before marking registration complete.
 
@@ -205,12 +260,7 @@ def main():
             try:
                 # Initialize only new records; never reset a flight's
                 # status when a registration attempt is retried.
-                initial_document = dict(record)
-                initial_document["status"] = "registered"
-                initial_document["stages"] = {
-                    "odm": {"state": "pending"},
-                    "ortho_intel": {"state": "pending"},
-                }
+                initial_document = initial_registration_document(record)
                 collection.update_one(
                     {"flight_id": flight_id},
                     {"$setOnInsert": initial_document},
@@ -220,6 +270,7 @@ def main():
                 if existing is None:
                     raise RuntimeError("Record not found after upsert")
                 validate_existing(existing, record)
+                enrich_spatial_analysis(collection, existing)
                 if args.queue_odm:
                     queue_odm_submission(pending.parent, record)
                 pending.replace(done)  # Only after DB success and optional queue durability.
