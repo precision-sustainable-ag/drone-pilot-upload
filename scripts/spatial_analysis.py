@@ -72,6 +72,12 @@ def principal_axis(x, y):
     }
 
 
+def horizontal_rotation_degrees(x, y):
+    """Counterclockwise Cartesian display rotation, keeping grid north upward."""
+    axis = principal_axis(x, y)["dominant_axis_degrees"]
+    return 0.0 if axis is None else axis - 90.0
+
+
 def derive_spatial_analysis(geometry, *, derived_at=None):
     points = camera_positions(geometry)
     lon, lat = np.asarray(points, dtype=float).T
