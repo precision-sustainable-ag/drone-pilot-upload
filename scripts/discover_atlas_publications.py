@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from uuid import UUID
 
 import certifi
 from pymongo import MongoClient
@@ -74,13 +75,18 @@ def classify(collection, root, row):
 
 
 def discover(collection, root, *, scan_limit=SCAN_LIMIT,
-             submission_limit=SUBMISSION_LIMIT):
+             submission_limit=SUBMISSION_LIMIT, flight_ids=None):
     root = canonical(root, directory=True)
     if not 1 <= submission_limit <= scan_limit <= SCAN_LIMIT:
         raise ValueError("Invalid discovery limits")
     projection = {"organization_id": 1, "flight_id": 1, "processing.slurm_job_id": 1,
                   "artifacts": 1, "publication": 1}
-    rows = list(collection.find(eligible_query(), projection)
+    query = eligible_query()
+    if flight_ids is not None:
+        if not flight_ids or any(str(UUID(value)) != value for value in flight_ids):
+            raise ValueError("Invalid discovery flight scope")
+        query["flight_id"] = {"$in": list(flight_ids)}
+    rows = list(collection.find(query, projection)
                 .sort("_id", 1).limit(scan_limit + 1).max_time_ms(10000))
     candidates, observations = [], []
     for row in rows[:scan_limit]:
@@ -107,6 +113,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--submission-limit", type=int, default=SUBMISSION_LIMIT)
+    parser.add_argument("--flight-id", action="append")
     args = parser.parse_args()
     if (os.environ.get("DPU_MONGODB_DATABASE") != DATABASE or
             os.environ.get("DPU_MONGODB_COLLECTION") != COLLECTION):
@@ -114,7 +121,8 @@ def main():
     with MongoClient(os.environ["DPU_MONGODB_CONNECTION_STRING"], tls=True,
                      tlsCAFile=certifi.where(), serverSelectionTimeoutMS=10000) as client:
         print(json.dumps(discover(client[DATABASE][COLLECTION], args.data_root,
-                                  submission_limit=args.submission_limit), indent=2))
+                                  submission_limit=args.submission_limit,
+                                  flight_ids=args.flight_id), indent=2))
 
 
 if __name__ == "__main__":

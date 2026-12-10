@@ -54,6 +54,13 @@ if ! python3 "$script_dir/generate-missing-atlas-previews.py"; then
     result=1
 fi
 
+echo "=== Discover and schedule RGB publications ==="
+if ! python3 "$script_dir/coordinate_atlas_publications.py" \
+    --data-root "$data_root" --repo "$(dirname "$script_dir")" --apply; then
+    echo "Publication scheduling encountered errors" >&2
+    result=1
+fi
+
 echo "=== Publish flight performance metrics ==="
 if ! python3 "$script_dir/flight_metrics.py" --sandbox atlas --data-root "$data_root"; then
     echo "Flight metrics publication encountered errors" >&2

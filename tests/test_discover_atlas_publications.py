@@ -43,6 +43,16 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(query["$or"], [{"publication": {"$exists": False}},
                                        {"publication.state": "pending"}])
 
+    def test_scope_is_applied_before_query_limit(self):
+        discover(self.col, self.root, flight_ids=[self.flight])
+        self.assertEqual(self.col.find.call_args.args[0]["flight_id"],
+                         {"$in": [self.flight]})
+
+    def test_empty_explicit_scope_rejected(self):
+        with self.assertRaises(ValueError):
+            discover(self.col, self.root, flight_ids=[])
+        self.col.find.assert_not_called()
+
     def test_eligible_read_only(self):
         plan = discover(self.col, self.root)
         self.assertEqual(plan["candidates"], [{"organization_id": self.org,
