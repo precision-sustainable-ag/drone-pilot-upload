@@ -42,7 +42,8 @@ def identity(data_root, org, flight, job):
              "processing.slurm_job_id": job, "stages.odm.state": "succeeded",
              "stages.ortho_intel.state": "succeeded",
              "artifacts.orthophoto": SOURCE,
-             "artifacts.vegetation_indices": INDICES}
+             **{f"artifacts.vegetation_indices.{key}": path
+                for key, path in INDICES.items()}}
     return root, query
 
 
@@ -65,6 +66,11 @@ def register(collection, root, query, *, apply=False):
     if len(rows) != 1:
         raise ValueError("Expected exactly one eligible MongoDB flight")
     row = rows[0]
+    # BSON document equality is order-sensitive; Python dict equality is not.
+    # Retain the exact RGB artifact contract independently of stored key order.
+    indices = row.get("artifacts", {}).get("vegetation_indices")
+    if indices != INDICES:
+        raise ValueError("Unexpected RGB index artifact mapping")
     publication = row.get("publication", {})
     if not isinstance(publication, dict):
         raise ValueError("Invalid existing publication metadata")
@@ -96,6 +102,8 @@ def register(collection, root, query, *, apply=False):
         raise ValueError("COG changed after validation")
     # Match the same attempt and exact prior publication state. Never upsert.
     guard = dict(query, _id=row["_id"])
+    # Use the actual stored order for this compare-and-set condition.
+    guard["artifacts.vegetation_indices"] = indices
     guard["publication"] = (publication if "publication" in row
                             else {"$exists": False})
     result = collection.update_one(guard, {"$set": {
