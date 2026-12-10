@@ -73,14 +73,22 @@ def fingerprints(paths):
     return result
 
 
-def current_publication(collection, root, query, row, publication, indices, *, apply):
-    """Never replace a ready product or reset its readiness timestamp."""
+def current_publication(collection, root, query, row, publication, indices, *,
+                        apply, adopt_legacy=False):
+    """Never replace a published raster or reset existing publication dates."""
     product = publication["products"]["orthophoto"]
-    if (publication.get("schema_version") != 1 or
+    # Explicitly accept only the original descriptor-only envelope. A partial
+    # or inconsistent readiness record is not a legacy record.
+    legacy = (set(publication) == {"products"} and
+              set(publication["products"]) == {"orthophoto"})
+    if legacy and not adopt_legacy:
+        raise ValueError("Legacy publication requires --adopt-legacy")
+    if (not legacy and (publication.get("schema_version") != 1 or
             publication.get("state") != "ready" or
             publication.get("slurm_job_id") != query["processing.slurm_job_id"] or
-            not isinstance(publication.get("ready_at"), datetime) or
-            not isinstance(product, dict) or product.get("schema_version") != 1 or
+            not isinstance(publication.get("ready_at"), datetime))):
+        raise ValueError("Existing publication state requires explicit reconciliation")
+    if (not isinstance(product, dict) or product.get("schema_version") != 1 or
             product.get("policy_version") != 1 or product.get("format") != "cog" or
             not isinstance(product.get("validated_at"), datetime) or
             not isinstance(product.get("published_at"), datetime)):
@@ -96,9 +104,10 @@ def current_publication(collection, root, query, row, publication, indices, *, a
     paths = aligned_paths(root)
     paths["cog"] = safe_file(root / expected)
     before = fingerprints(paths)
-    if (before["orthophoto"]["size_bytes"] != source.get("size_bytes") or
-            before["orthophoto"]["mtime_ns"] != source.get("mtime_ns") or
-            before["cog"]["size_bytes"] != product.get("size_bytes")):
+    if (before["cog"]["size_bytes"] != product.get("size_bytes") or
+            any((not legacy or key in source) and
+                before["orthophoto"][key] != source.get(key)
+                for key in ("size_bytes", "mtime_ns"))):
         raise ValueError("Published raster size or source timestamp changed")
     recorded = publication.get("validation_signatures")
     result = {"flight_id": query["flight_id"],
@@ -112,27 +121,48 @@ def current_publication(collection, root, query, row, publication, indices, *, a
         return dict(result, mode="current", mongodb_unchanged=True,
                     verification="file signatures and raster headers")
     if not apply:
-        return dict(result, mode="plan-validate-current", mongodb_unchanged=True)
+        return dict(result, mode="plan-adopt-legacy" if legacy else
+                    "plan-validate-current", mongodb_unchanged=True)
     # Upgrade an existing ready record only after rechecking native pixels,
     # masks, both raster digests and spatial metadata. Preserve dates.
     with rasterio.Env(GDAL_CACHEMAX=128 * 1024 * 1024, GDAL_NUM_THREADS="2"):
         spatial = validate(paths["orthophoto"], paths["cog"])
     if (digest(paths["orthophoto"]) != source["sha256"] or
             digest(paths["cog"]) != product["sha256"] or
-            spatial != product.get("spatial") or fingerprints(paths) != before):
+            ((not legacy or "spatial" in product) and
+             spatial != product.get("spatial")) or fingerprints(paths) != before):
         raise ValueError("Existing published raster failed revalidation")
     guard = dict(query, _id=row["_id"], publication=publication)
     guard["artifacts.vegetation_indices"] = indices
-    update = collection.update_one(guard, {"$set": {
-        "publication.validation_signatures": before,
-    }})
+    fields = {"publication.validation_signatures": before}
+    if legacy:
+        # Preserve original validation/publication dates and hashes. Readiness
+        # is established under the new contract now, not retroactively.
+        fields.update({
+            "publication.schema_version": 1,
+            "publication.state": "ready",
+            "publication.slurm_job_id": query["processing.slurm_job_id"],
+            "publication.ready_at": datetime.now(timezone.utc),
+            f"{PRODUCT_FIELD}.source.size_bytes": before["orthophoto"]["size_bytes"],
+            f"{PRODUCT_FIELD}.source.mtime_ns": before["orthophoto"]["mtime_ns"],
+            f"{PRODUCT_FIELD}.spatial": spatial,
+        })
+    if fingerprints(paths) != before:
+        raise ValueError("Published artifacts changed before registration")
+    update = collection.update_one(guard, {"$set": fields})
     if not update.acknowledged or update.matched_count != 1:
         raise RuntimeError("Publication signature registration did not match flight")
-    return dict(result, mode="verified-current", mongodb_unchanged=False,
+    if legacy:
+        result["product"] = dict(product, source=dict(source,
+            size_bytes=before["orthophoto"]["size_bytes"],
+            mtime_ns=before["orthophoto"]["mtime_ns"]), spatial=spatial)
+        result["ready_at"] = fields["publication.ready_at"]
+    return dict(result, mode="adopted-legacy" if legacy else "verified-current",
+                mongodb_unchanged=False,
                 verification="native pixels, masks, hashes and raster headers")
 
 
-def register(collection, root, query, *, apply=False):
+def register(collection, root, query, *, apply=False, adopt_legacy=False):
     rows = list(collection.find(query).limit(2))
     if len(rows) != 1:
         raise ValueError("Expected exactly one eligible MongoDB flight")
@@ -151,7 +181,9 @@ def register(collection, root, query, *, apply=False):
     existing = products.get("orthophoto")
     if existing is not None:
         return current_publication(collection, root, query, row, publication,
-                                   indices, apply=apply)
+                                   indices, apply=apply, adopt_legacy=adopt_legacy)
+    if adopt_legacy:
+        raise ValueError("Legacy adoption requires an existing orthophoto descriptor")
     if "orthophoto" in products:
         raise ValueError("Unexpected null publication descriptor")
     if publication.get("state") not in (None, "pending") or (
@@ -203,6 +235,8 @@ def main():
     parser.add_argument("--flight-id", required=True)
     parser.add_argument("--job-id", required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--adopt-legacy", action="store_true",
+                        help="Explicitly upgrade a verified descriptor-only publication")
     args = parser.parse_args()
     if (os.environ.get("DPU_MONGODB_DATABASE") != DATABASE or
             os.environ.get("DPU_MONGODB_COLLECTION") != COLLECTION):
@@ -210,7 +244,8 @@ def main():
     root, query = identity(args.data_root, args.organization_id, args.flight_id, args.job_id)
     with MongoClient(os.environ["DPU_MONGODB_CONNECTION_STRING"], tls=True,
                      tlsCAFile=certifi.where(), serverSelectionTimeoutMS=10000) as client:
-        result = register(client[DATABASE][COLLECTION], root, query, apply=args.apply)
+        result = register(client[DATABASE][COLLECTION], root, query,
+                          apply=args.apply, adopt_legacy=args.adopt_legacy)
     print(json.dumps(result, default=str, indent=2))
 
 

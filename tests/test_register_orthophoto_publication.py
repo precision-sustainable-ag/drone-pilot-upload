@@ -131,6 +131,62 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(update, {"$set": {"publication.validation_signatures": checks}})
         self.prepare.assert_not_called()
 
+    def legacy_record(self):
+        publication, checks, target = self.ready_record()
+        product = publication["products"]["orthophoto"]
+        for key in ("size_bytes", "mtime_ns"):
+            del product["source"][key]
+        del product["spatial"]
+        legacy = {"products": publication["products"]}
+        self.row["publication"] = legacy
+        return legacy, checks, target
+
+    def test_legacy_requires_explicit_adoption(self):
+        self.legacy_record()
+        with self.assertRaises(ValueError):
+            register(self.collection, self.root, self.query, apply=True)
+        self.collection.update_one.assert_not_called()
+
+    def test_legacy_adoption_dry_run(self):
+        self.legacy_record()
+        result = register(self.collection, self.root, self.query, adopt_legacy=True)
+        self.assertEqual(result["mode"], "plan-adopt-legacy")
+        self.prepare.assert_not_called()
+        self.collection.update_one.assert_not_called()
+
+    def test_legacy_adoption_preserves_existing_dates_and_digests(self):
+        legacy, checks, _ = self.legacy_record()
+        product = legacy["products"]["orthophoto"]
+        with patch("register_orthophoto_publication.validate",
+                   return_value={"crs": "EPSG:32617"}), patch(
+                       "register_orthophoto_publication.digest",
+                       side_effect=["a" * 64, "b" * 64]):
+            result = register(self.collection, self.root, self.query,
+                              apply=True, adopt_legacy=True)
+        self.assertEqual(result["mode"], "adopted-legacy")
+        guard, update = self.collection.update_one.call_args.args
+        self.assertEqual(guard["publication"], legacy)
+        fields = update["$set"]
+        self.assertEqual(fields["publication.state"], "ready")
+        self.assertEqual(fields["publication.validation_signatures"], checks)
+        self.assertEqual(fields["publication.slurm_job_id"], "123")
+        for key in ("validated_at", "published_at", "sha256", "relative_path"):
+            self.assertEqual(result["product"][key], product[key])
+            self.assertNotIn("publication.products.orthophoto." + key, fields)
+        self.assertNotIn("publication.products.orthophoto", fields)
+        self.prepare.assert_not_called()
+
+    def test_legacy_digest_mismatch_rejects_adoption(self):
+        self.legacy_record()
+        with patch("register_orthophoto_publication.validate",
+                   return_value={"crs": "EPSG:32617"}), patch(
+                       "register_orthophoto_publication.digest",
+                       return_value="c" * 64):
+            with self.assertRaises(ValueError):
+                register(self.collection, self.root, self.query,
+                         apply=True, adopt_legacy=True)
+        self.collection.update_one.assert_not_called()
+
     def test_apply_registers_bson_dates_and_attempt_guard(self):
         target = self.root / "target"
         target.write_bytes(b"cog")
