@@ -1,0 +1,4 @@
+numpy==1.26.0
+rasterio==1.3.9
+pymongo==4.6.0
+certifi==2026.11.20

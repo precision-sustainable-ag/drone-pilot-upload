@@ -1,0 +1,21 @@
+Bootstrap: docker
+From: python:3.11-bookworm
+
+%labels
+    Author Precision Sustainable Agriculture
+    Description Drone Pilot Upload RGB orthophoto publication runtime
+
+%files
+    containers/orthophoto-publication/requirements.txt /opt/publication/requirements.txt
+
+%post
+    set -eu
+    python -m pip install --no-cache-dir --only-binary=:all: -r /opt/publication/requirements.txt
+
+%environment
+    export PYTHONDONTWRITEBYTECODE=1
+    export PYTHONUNBUFFERED=1
+
+%test
+    python -c 'import numpy, rasterio, pymongo, certifi; print(numpy.__version__, rasterio.__version__, rasterio.__gdal_version__, pymongo.version, certifi.__version__)'
+    python -c 'import rasterio; e = rasterio.Env(); e.__enter__(); assert "COG" in e.drivers(); e.__exit__(None, None, None)'
