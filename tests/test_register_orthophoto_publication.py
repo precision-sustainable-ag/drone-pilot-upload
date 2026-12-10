@@ -2,11 +2,12 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from register_orthophoto_publication import INDICES, identity, register
+from register_orthophoto_publication import INDICES, SOURCE, fingerprints, identity, register
 
 
 class RegistrationTests(unittest.TestCase):
@@ -70,6 +71,65 @@ class RegistrationTests(unittest.TestCase):
             register(self.collection, self.root, self.query, apply=True)
         self.prepare.assert_not_called()
         self.collection.update_one.assert_not_called()
+
+    def ready_record(self):
+        now = datetime.now(timezone.utc)
+        root_hash = "a" * 64
+        rel = f"publication/orthophoto/v1/{root_hash}/odm_orthophoto_cog.tif"
+        target = self.root / rel
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"cog")
+        checks = fingerprints({"orthophoto": self.path, "cog": target})
+        product = {"schema_version": 1, "policy_version": 1, "format": "cog",
+                   "relative_path": rel, "size_bytes": 3, "sha256": "b" * 64,
+                   "source": {"relative_path": SOURCE, "sha256": root_hash,
+                              "size_bytes": checks["orthophoto"]["size_bytes"],
+                              "mtime_ns": checks["orthophoto"]["mtime_ns"]},
+                   "spatial": {"crs": "EPSG:32617"},
+                   "published_at": now, "validated_at": now}
+        publication = {"schema_version": 1, "state": "ready",
+                       "slurm_job_id": "123", "ready_at": now,
+                       "products": {"orthophoto": product}}
+        self.row["publication"] = publication
+        return publication, checks, target
+
+    def test_current_publication_no_rewrite(self):
+        publication, checks, _ = self.ready_record()
+        publication["validation_signatures"] = checks
+        result = register(self.collection, self.root, self.query, apply=True)
+        self.assertEqual(result["mode"], "current")
+        self.assertEqual(result["product"]["published_at"], publication["ready_at"])
+        self.prepare.assert_not_called()
+        self.collection.update_one.assert_not_called()
+
+    def test_changed_product_rejected(self):
+        publication, checks, target = self.ready_record()
+        publication["validation_signatures"] = checks
+        target.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            register(self.collection, self.root, self.query, apply=True)
+        self.prepare.assert_not_called()
+        self.collection.update_one.assert_not_called()
+
+    def test_current_without_signatures_dry_run(self):
+        self.ready_record()
+        result = register(self.collection, self.root, self.query)
+        self.assertEqual(result["mode"], "plan-validate-current")
+        self.prepare.assert_not_called()
+        self.collection.update_one.assert_not_called()
+
+    def test_upgrade_signatures_preserves_dates(self):
+        publication, checks, _ = self.ready_record()
+        with patch("register_orthophoto_publication.validate",
+                   return_value={"crs": "EPSG:32617"}), patch(
+                       "register_orthophoto_publication.digest",
+                       side_effect=["a" * 64, "b" * 64]):
+            result = register(self.collection, self.root, self.query, apply=True)
+        self.assertEqual(result["mode"], "verified-current")
+        guard, update = self.collection.update_one.call_args.args
+        self.assertEqual(guard["publication"], publication)
+        self.assertEqual(update, {"$set": {"publication.validation_signatures": checks}})
+        self.prepare.assert_not_called()
 
     def test_apply_registers_bson_dates_and_attempt_guard(self):
         target = self.root / "target"

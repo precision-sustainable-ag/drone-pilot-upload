@@ -7,6 +7,7 @@ No ODM submission, source modification, or production database access.
 import argparse
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
@@ -15,7 +16,8 @@ import certifi
 import rasterio
 from pymongo import MongoClient
 
-from orthophoto_publication import SOURCE, check_source, prepare, safe_file, signature
+from orthophoto_publication import (SOURCE, check_source, digest, prepare,
+                                    safe_file, signature, validate)
 
 DATABASE = "drone-pilot-atlas-sandbox"
 COLLECTION = "flight-information"
@@ -61,6 +63,75 @@ def aligned_paths(root):
     return paths
 
 
+def fingerprints(paths):
+    """Cheap change detection, not a substitute for content hashing."""
+    result = {}
+    for key, path in paths.items():
+        _, _, size, mtime, ctime = signature(safe_file(path))
+        result[key] = {"size_bytes": size, "mtime_ns": str(mtime),
+                       "ctime_ns": str(ctime)}
+    return result
+
+
+def current_publication(collection, root, query, row, publication, indices, *, apply):
+    """Never replace a ready product or reset its readiness timestamp."""
+    product = publication["products"]["orthophoto"]
+    if (publication.get("schema_version") != 1 or
+            publication.get("state") != "ready" or
+            publication.get("slurm_job_id") != query["processing.slurm_job_id"] or
+            not isinstance(publication.get("ready_at"), datetime) or
+            not isinstance(product, dict) or product.get("schema_version") != 1 or
+            product.get("policy_version") != 1 or product.get("format") != "cog" or
+            not isinstance(product.get("validated_at"), datetime) or
+            not isinstance(product.get("published_at"), datetime)):
+        raise ValueError("Existing publication state requires explicit reconciliation")
+    source = product.get("source")
+    if (not isinstance(source, dict) or source.get("relative_path") != SOURCE or
+            not re.fullmatch(r"[0-9a-f]{64}", str(source.get("sha256", ""))) or
+            not re.fullmatch(r"[0-9a-f]{64}", str(product.get("sha256", "")))):
+        raise ValueError("Invalid published raster identity")
+    expected = f"publication/orthophoto/v1/{source['sha256']}/odm_orthophoto_cog.tif"
+    if product.get("relative_path") != expected:
+        raise ValueError("Invalid published raster path")
+    paths = aligned_paths(root)
+    paths["cog"] = safe_file(root / expected)
+    before = fingerprints(paths)
+    if (before["orthophoto"]["size_bytes"] != source.get("size_bytes") or
+            before["orthophoto"]["mtime_ns"] != source.get("mtime_ns") or
+            before["cog"]["size_bytes"] != product.get("size_bytes")):
+        raise ValueError("Published raster size or source timestamp changed")
+    recorded = publication.get("validation_signatures")
+    result = {"flight_id": query["flight_id"],
+              "slurm_job_id": query["processing.slurm_job_id"],
+              "product": product}
+    if recorded is not None:
+        if recorded != before:
+            raise ValueError("Published artifact signature changed; explicit review required")
+        if fingerprints(paths) != before:
+            raise ValueError("Published artifacts changed during inspection")
+        return dict(result, mode="current", mongodb_unchanged=True,
+                    verification="file signatures and raster headers")
+    if not apply:
+        return dict(result, mode="plan-validate-current", mongodb_unchanged=True)
+    # Upgrade an existing ready record only after rechecking native pixels,
+    # masks, both raster digests and spatial metadata. Preserve dates.
+    with rasterio.Env(GDAL_CACHEMAX=128 * 1024 * 1024, GDAL_NUM_THREADS="2"):
+        spatial = validate(paths["orthophoto"], paths["cog"])
+    if (digest(paths["orthophoto"]) != source["sha256"] or
+            digest(paths["cog"]) != product["sha256"] or
+            spatial != product.get("spatial") or fingerprints(paths) != before):
+        raise ValueError("Existing published raster failed revalidation")
+    guard = dict(query, _id=row["_id"], publication=publication)
+    guard["artifacts.vegetation_indices"] = indices
+    update = collection.update_one(guard, {"$set": {
+        "publication.validation_signatures": before,
+    }})
+    if not update.acknowledged or update.matched_count != 1:
+        raise RuntimeError("Publication signature registration did not match flight")
+    return dict(result, mode="verified-current", mongodb_unchanged=False,
+                verification="native pixels, masks, hashes and raster headers")
+
+
 def register(collection, root, query, *, apply=False):
     rows = list(collection.find(query).limit(2))
     if len(rows) != 1:
@@ -79,8 +150,8 @@ def register(collection, root, query, *, apply=False):
         raise ValueError("Invalid existing publication products")
     existing = products.get("orthophoto")
     if existing is not None:
-        # Existing published products are never silently replaced by backfill.
-        raise ValueError("Orthophoto publication already registered; use reconciliation")
+        return current_publication(collection, root, query, row, publication,
+                                   indices, apply=apply)
     if "orthophoto" in products:
         raise ValueError("Unexpected null publication descriptor")
     if publication.get("state") not in (None, "pending") or (
@@ -100,6 +171,11 @@ def register(collection, root, query, *, apply=False):
     target = safe_file(root / product["relative_path"])
     if target.stat().st_size != product["size_bytes"]:
         raise ValueError("COG changed after validation")
+    # Capture cheap fingerprints for repeat reconciliation. Native index
+    # values are not hashed here; their headers/alignment were checked.
+    checks = fingerprints(dict(paths, cog=target))
+    if before != {key: signature(path) for key, path in paths.items()}:
+        raise ValueError("Scientific source changed before registration")
     # Match the same attempt and exact prior publication state. Never upsert.
     guard = dict(query, _id=row["_id"])
     # Use the actual stored order for this compare-and-set condition.
@@ -112,6 +188,7 @@ def register(collection, root, query, *, apply=False):
         "publication.state": "ready",
         "publication.slurm_job_id": query["processing.slurm_job_id"],
         "publication.ready_at": product["published_at"],
+        "publication.validation_signatures": checks,
     }})
     if not result.acknowledged or result.matched_count != 1:
         raise RuntimeError("Publication registration did not match the verified flight")
