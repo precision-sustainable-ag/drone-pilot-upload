@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 from uuid import UUID
 
-from submit_atlas_publication import HASH, canonical, submit
+from submit_atlas_publication import HASH, JOB, canonical, submit
 
 DEFAULT_POLICY = Path.home() / ".config/drone-pilot-upload/atlas-sandbox/publication-policy.json"
 
@@ -76,6 +76,62 @@ def read_plan(root, repo, policy):
     return json.loads(result.stdout)
 
 
+ACTIVE_STATES = frozenset({
+    "PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "SUSPENDED",
+    "RESIZING", "REQUEUED", "REQUEUE_FED", "REQUEUE_HOLD",
+    "RESV_DEL_HOLD", "SIGNALING", "STAGE_OUT", "STOPPED",
+})
+FAILED_STATES = frozenset({
+    "BOOT_FAIL", "CANCELLED", "DEADLINE", "FAILED", "NODE_FAIL",
+    "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT",
+})
+
+
+def observe_claims(observations):
+    """Report Slurm state for unpublished claimed attempts without retrying."""
+    claims = [item for item in observations if item["state"] == "claimed"]
+    if not claims:
+        return
+    jobs = sorted({item["publication_job_id"] for item in claims})
+    if any(not isinstance(job, str) or not JOB.fullmatch(job) for job in jobs):
+        raise ValueError("Invalid claimed Slurm job identity")
+    records = {}
+    try:
+        result = subprocess.run(
+            ["sacct", "--allocations", "--noheader", "--parsable2",
+             "--jobs=" + ",".join(jobs), "--format=JobIDRaw,State%40,ExitCode"],
+            capture_output=True, text=True, timeout=30, check=True)
+        for line in result.stdout.splitlines():
+            if not line.strip():
+                continue
+            fields = line.split("|")
+            if len(fields) != 3:
+                raise ValueError("Unexpected Slurm accounting row")
+            job, raw_state, exit_code = (field.strip() for field in fields)
+            if job not in jobs:
+                continue
+            if job in records or not raw_state:
+                raise ValueError("Ambiguous Slurm accounting")
+            records[job] = (raw_state.split()[0], exit_code)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        records = {}
+    for item in claims:
+        job = item["publication_job_id"]
+        state, code = records.get(job, ("UNKNOWN", ""))
+        item["slurm_state"] = state
+        item["slurm_exit_code"] = code
+        if state in ACTIVE_STATES:
+            item["state"] = "active"
+        elif state in FAILED_STATES or (state == "COMPLETED" and code != "0:0"):
+            item["state"] = "failed"
+        elif state == "COMPLETED":
+            # Discovery happened before accounting. A just-completed worker
+            # can become visible in MongoDB on the next coordinator pass.
+            item["state"] = "completed-not-observed-ready"
+        else:
+            item["state"] = "accounting-unknown"
+
+
 def coordinate(root, repo, policy_path, *, apply=False):
     policy = load_policy(policy_path)
     if policy is None:
@@ -102,6 +158,7 @@ def coordinate(root, repo, policy_path, *, apply=False):
         if key in seen:
             raise ValueError("Duplicate publication candidate")
         seen.add(key)
+    observe_claims(plan.get("observations", []))
     submissions, errors = [], []
     for item in candidates:
         try:
@@ -123,8 +180,9 @@ def main():
     args = parser.parse_args()
     result = coordinate(args.data_root, args.repo, args.policy, apply=args.apply)
     print(json.dumps(result, indent=2))
-    review = any(item["state"] in ("uncertain", "review-required")
-                 for item in result.get("discovery", {}).get("observations", []))
+    review = any(item["state"] in (
+        "uncertain", "review-required", "failed", "completed-not-observed-ready",
+        "accounting-unknown") for item in result.get("discovery", {}).get("observations", []))
     return int(bool(result["errors"] or review or
                     result.get("discovery", {}).get("scan_limit_reached")))
 

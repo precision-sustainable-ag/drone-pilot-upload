@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -6,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from coordinate_atlas_publications import coordinate, load_policy
+from coordinate_atlas_publications import coordinate, load_policy, observe_claims
 
 
 class CoordinatorTests(unittest.TestCase):
@@ -81,6 +82,46 @@ class CoordinatorTests(unittest.TestCase):
         result = coordinate(self.root, self.root, self.config, apply=True)
         self.assertEqual(result["submissions"], [])
         self.submit.assert_not_called()
+
+
+class ClaimAccountingTests(unittest.TestCase):
+    def observe(self, stdout):
+        items = [{"state": "claimed", "publication_job_id": "456"}]
+        with patch("coordinate_atlas_publications.subprocess.run",
+                   return_value=subprocess.CompletedProcess([], 0, stdout, "")) as run:
+            observe_claims(items)
+            self.assertIn("--jobs=456", run.call_args.args[0])
+        return items[0]
+
+    def test_running_claim(self):
+        self.assertEqual(self.observe("456|RUNNING|0:0\n")["state"], "active")
+
+    def test_failed_claim(self):
+        item = self.observe("456|OUT_OF_MEMORY|1:0\n")
+        self.assertEqual(item["state"], "failed")
+        self.assertEqual(item["slurm_exit_code"], "1:0")
+
+    def test_cancelled_claim_with_uid(self):
+        self.assertEqual(self.observe("456|CANCELLED by 123|0:0\n")["state"], "failed")
+
+    def test_completed_but_unpublished_claim(self):
+        self.assertEqual(self.observe("456|COMPLETED|0:0\n")["state"],
+                         "completed-not-observed-ready")
+
+    def test_no_accounting_record(self):
+        self.assertEqual(self.observe("")["state"], "accounting-unknown")
+
+    def test_accounting_unavailable(self):
+        items = [{"state": "claimed", "publication_job_id": "456"}]
+        with patch("coordinate_atlas_publications.subprocess.run",
+                   side_effect=subprocess.TimeoutExpired([], 30)):
+            observe_claims(items)
+        self.assertEqual(items[0]["state"], "accounting-unknown")
+
+    def test_no_claims_no_accounting_call(self):
+        with patch("coordinate_atlas_publications.subprocess.run") as run:
+            observe_claims([{"state": "eligible"}])
+            run.assert_not_called()
 
 
 if __name__ == "__main__":
